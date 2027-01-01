@@ -10,9 +10,20 @@ hand-rolling styles.
 
 - **Square corners everywhere.** No `rounded-*` classes on app components.
   (Shadcn primitives have had their radii stripped to match.)
-- **Parallelograms are navigation-only.** `pt-skew` is used in the top bar
-  tabs and nowhere else.
+- **Parallelograms are navigation-only.** `pt-nav-item` (desktop tabs) and
+  `pt-skew` are used in the top bar and nowhere else. Both skew the box by
+  `-6deg` and counter-skew the content by `+6deg`, so labels/icons stay
+  upright. `pt-nav-item` is a no-op below `lg`, where the nav is a plain
+  stacked list.
 - Cards, tables and panels are plain flat rectangles with a 2px border.
+
+### Legacy shadcn primitives (deprecated)
+
+`src/components/ui/*` (button, card, input, label, alert, select, switch) are
+**deprecated**. They have been stripped of their shadcn styling so they are
+square, flat, use DESIGN tokens and show a visible focus ring, but they are not
+the design system. New code — and the rebuilt pages — must use the primitives
+in `src/components/ui-system.tsx` and `src/components/shell.tsx`.
 
 ## 2. Colour
 
@@ -29,6 +40,13 @@ Borders: `border-white/10` by default, `border-white/25` for the **selected**
 state. Never pure white, never bright or neon rings, never purple/blue accents.
 
 Text: white primary; `#e2e2f0` secondary; `#cfcfe4` tertiary. No gray-on-gray.
+
+Placeholders and other "dimmed but readable" text use `#9a9ab8` (the
+`--pt-placeholder` token), which measures ~5.7:1 on the panel shade and clears
+WCAG AA. Do not go darker — the old `#6f6f92` was ~3:1 and failed.
+
+The tokens above live once, in `:root` in `src/index.css`. That file is the
+only palette; there is no light/dark switch.
 
 ## 3. Type
 
@@ -81,16 +99,42 @@ of content, and avoid `p-8`+ entirely.
 ## 5. Layout
 
 - Every page renders `<Navigation />` then `<PageShell>` with a `PageTitle`.
-- Content container: `mx-auto max-w-6xl px-4 py-10 sm:px-6` (inside `PageShell`).
+- **One top offset.** The fixed nav is `--pt-nav-h` (`3.5rem`) tall; the
+  `.pt-page` class (`padding-top: calc(var(--pt-nav-h) + 2.5rem)`) clears it
+  and adds the standard 40px. `PageShell` applies `.pt-page` for you. A page
+  that renders its own chrome instead of `PageShell` **must** add the
+  `PAGE_OFFSET` token (`'pt-page'`, exported from `shell.tsx`) rather than
+  hand-writing `pt-20`/`pt-24`. Never hard-code a nav offset again.
+- Content container: the `PAGE_WIDTH` token (`mx-auto w-full max-w-[1600px]
+  px-4 sm:px-6`), shared by the nav bar and every page so they stay aligned.
 - Tables live in a `Panel` with `SectionHeader`; row hover is `hover:bg-white/5`.
 
 ## 6. Motion
 
 - One entrance animation: the `pt-enter` class (fade + 10px rise).
-- Respect `prefers-reduced-motion` (handled globally in `index.css`).
+- Respect `prefers-reduced-motion`. `index.css` neutralises CSS transitions and
+  animations, but **framer-motion animates with inline styles (JS) that the
+  media query cannot reach.** Any page using `motion.*` must gate its animation
+  on the `usePrefersReducedMotion()` hook exported from
+  `src/components/ui-system.tsx`:
+
+  ```tsx
+  const reduce = usePrefersReducedMotion();
+  <motion.div initial={reduce ? false : 'hidden'} animate="visible" />
+  ```
+
 - No layout-thrashing animations, no springy scale effects on page content.
 
-## 7. Known platform limitation: car images
+## 7. Accessibility
+
+- Every interactive control has an accessible name at every width. Nav items
+  carry an `aria-label` and a visible, single-line label; the mobile nav is a
+  labelled disclosure (`aria-expanded` / `aria-controls`).
+- Focus is always visible: use `focus-visible:outline-2 outline-offset-2
+  outline-white/70`. Never `focus:outline-none` / `focus:ring-0` without a
+  visible replacement.
+
+## 8. Known platform limitation: car images
 
 PolyTrack has **no API that returns a car PNG**. The game renders car
 thumbnails client-side: the renderer takes a `carStyle`, draws it with WebGL,

@@ -1,3 +1,10 @@
+/**
+ * @deprecated shadcn-era primitive.
+ *
+ * Canonical PolyStats surface is `Panel` in `@/components/shell`. Kept
+ * DESIGN-compliant (flat, square, panel shade) for the not-yet-migrated pages.
+ * See docs/DESIGN.md §4.
+ */
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
@@ -7,7 +14,7 @@ function Card({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card"
       className={cn(
-        "bg-card text-card-foreground flex flex-col gap-6  border py-6 shadow-sm",
+        "flex flex-col gap-6 border-2 border-white/12 bg-[#102052] py-6 text-white",
         className
       )}
       {...props}
@@ -42,7 +49,7 @@ function CardDescription({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="card-description"
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("text-[15px] text-[#cfcfe4]", className)}
       {...props}
     />
   )

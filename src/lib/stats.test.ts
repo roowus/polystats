@@ -63,6 +63,16 @@ describe('computeAverages', () => {
   it('returns null for no entries', () => {
     expect(computeAverages([])).toBeNull();
   });
+
+  it('ignores missing positions instead of counting them as rank 0', () => {
+    // A track with no known position must not drag avgRank toward 0.
+    const avg = computeAverages([
+      entry({ frames: 10000, position: 1, wrPercentGap: 0 }),
+      entry({ frames: 30000, wrPercentGap: 10 }), // position undefined
+    ])!;
+    expect(avg.avgRank).toBe(1); // 1 / 1, not (1 + 0) / 2
+    expect(avg.tracks).toBe(2);
+  });
 });
 
 describe('groupMedals / bestWorst', () => {

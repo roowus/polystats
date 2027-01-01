@@ -229,7 +229,72 @@ describe('fetchUser', () => {
 // v2 additions: light user entry, world record, bounded concurrency
 // ---------------------------------------------------------------------------
 
-import { fetchUserEntryLight, fetchWorldRecord, mapLimit } from '@/lib/polytrack';
+import { fetchUserEntryLight, fetchWorldRecord, mapLimit, fetchWithRetry } from '@/lib/polytrack';
+
+describe('DEFAULT_PROXY_URL', () => {
+  it('targets the deployed worker with the account subdomain', () => {
+    // The bare `polystats-proxy.workers.dev` host does not resolve (DNS); the
+    // worker lives under the roowus account subdomain.
+    expect(DEFAULT_PROXY_URL).toBe('https://polystats-proxy.roowus.workers.dev/?url=');
+    expect(DEFAULT_PROXY_URL).toContain('.roowus.workers.dev');
+  });
+});
+
+describe('fetchWithRetry', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('retries a 429 and then succeeds', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('', { status: 429, headers: { 'Retry-After': '0' } }))
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+    const res = await fetchWithRetry('https://x/', {}, { attempts: 3, baseDelayMs: 0 });
+    expect(res.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a 5xx and then succeeds', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('', { status: 503 }))
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+    const res = await fetchWithRetry('https://x/', {}, { attempts: 3, baseDelayMs: 0 });
+    expect(res.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a non-retryable status (403)', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 403 }));
+    const res = await fetchWithRetry('https://x/', {}, { attempts: 3, baseDelayMs: 0 });
+    expect(res.status).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after the attempt budget and returns the last response', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 500 }));
+    const res = await fetchWithRetry('https://x/', {}, { attempts: 3, baseDelayMs: 0 });
+    expect(res.status).toBe(500);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('honours Retry-After by waiting before the retry', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('', { status: 429, headers: { 'Retry-After': '1' } }))
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+    const onRetry = vi.fn();
+    const res = await fetchWithRetry('https://x/', {}, { attempts: 3, baseDelayMs: 0, onRetry });
+    expect(res.ok).toBe(true);
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ status: 429, delayMs: 1000 }));
+  });
+
+  it('rejects immediately when the signal is already aborted', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    const ac = new AbortController();
+    ac.abort();
+    await expect(fetchWithRetry('https://x/', {}, { signal: ac.signal })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
 
 describe('fetchUserEntryLight', () => {
   afterEach(() => vi.restoreAllMocks());

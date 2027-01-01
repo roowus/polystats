@@ -24,3 +24,9 @@ dist-ssr
 *.sw?
 .vercel
 .env*.local
+
+# Playwright MCP browser profile / artifacts
+.playwright-mcp/
+
+# Test coverage output
+coverage

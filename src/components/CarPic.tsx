@@ -5,8 +5,8 @@
  * `/car/<carStyle>.png`. Those images are produced offline by
  * `scripts/render-cars.mjs`, which drives the real PolyTrack client.
  *
- * A style with no render yet falls back to `CarSvg`, which draws from the same
- * data the game uses (see below).
+ * A style with no render yet falls back to `CarCanvas`, which draws from the
+ * same data the game uses (see below).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { decodeCarSpec, getProxyUrl } from '@/lib/polytrack';
@@ -75,54 +75,204 @@ export function patternPath(pattern: number): string | null {
   return name ? `/patterns/pattern_${name}.svg` : null;
 }
 
-/** Build a pattern tile as a data URI, recoloured to the car's palette. */
-export function patternDataUri(pattern: number, primary: string, secondary: string): string {
-  const name = PATTERN_FILES[pattern];
-  if (!name) return '';
-  // Fallback used before the atlas file has loaded: a plain two-tone gradient in
-  // the player's colours, so the car is never left unpainted.
-  const fallback = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-<defs>
-<linearGradient id="p" x1="0" y1="0" x2="1" y2="0">
-<stop offset="0" stop-color="${primary}"/><stop offset="1" stop-color="${secondary}"/>
-</linearGradient>
-</defs>
-<rect width="1024" height="1024" fill="url(#p)"/>
-</svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(fallback)}`;
+/**
+ * Caches for the fallback renderer.
+ *
+ * Without these, every `CarCanvas` mount did the whole job again: fetch the
+ * atlas (a network request), recolour it, draw it to a 1024x1024 canvas, read
+ * back 4 MB of pixels, then rasterise. The search dropdown mounts one per result
+ * and re-mounts them on every keystroke, so the same car was re-fetched, decoded
+ * and rasterised several times a second, and each live instance held its own
+ * 4 MB atlas copy.
+ *
+ * Three caches, keyed by what each stage actually depends on:
+ *   - the raw SVG text, by path (16 files, a few KB each);
+ *   - the decoded + recoloured pixels, by path and palette (4 MB each, bounded);
+ *   - the rasterised image, by car style and size (small, bounded).
+ *
+ * All are module-level, so they survive a component unmount — which is the whole
+ * point, since the remount is what was expensive.
+ */
+const atlasTextCache = new Map<string, Promise<string | null>>();
+
+interface AtlasEntry {
+  promise: Promise<Uint8ClampedArray | null>;
+  /** Pixels once decoded; null while pending or on failure. */
+  value: Uint8ClampedArray | null;
+  done: boolean;
+}
+const atlasCache = new Map<string, AtlasEntry>();
+/** Decoded atlases are 4 MB each, so keep only a handful resident. */
+const ATLAS_CACHE_LIMIT = 6;
+
+/** Cache key: a pattern file in a particular palette. Pure. */
+function atlasKeyOf(path: string, primary: string, secondary: string, frame: string): string {
+  return `${path}|${primary}|${secondary}|${frame}`;
 }
 
+/**
+ * The decoded pixels if they are already cached, else null.
+ *
+ * Pure, so it is safe to call during render — which is how a re-mount paints the
+ * patterned car immediately instead of flashing the flat one while an
+ * already-resolved promise settles.
+ */
+function peekAtlas(key: string | null): Uint8ClampedArray | null {
+  return key ? atlasCache.get(key)?.value ?? null : null;
+}
+
+function loadAtlasText(path: string): Promise<string | null> {
+  let p = atlasTextCache.get(path);
+  if (!p) {
+    p = fetch(path)
+      .then((r) => (r.ok ? r.text() : null))
+      .catch(() => null);
+    atlasTextCache.set(path, p);
+  }
+  return p;
+}
 
 /**
- * Affine transform mapping a pattern atlas onto a projected triangle.
+ * Fetch, recolour and decode one pattern atlas, sharing the work across mounts.
  *
- * Solved from three UV/screen correspondences, which an affine map is exactly
- * determined by, and why the pattern is applied per triangle. UVs are a unit
- * square, so they are scaled to the atlas size first.
- *
- * Returns the six values of an SVG `matrix(a b c d e f)`.
+ * Starts work, so it belongs in an effect, not in render.
  */
-export function uvTransform(
-  uv: [number, number][],
-  pts: [number, number][],
-  atlas: number
-): number[] {
-  const [U0, V0] = [uv[0][0] * atlas, uv[0][1] * atlas];
-  const [U1, V1] = [uv[1][0] * atlas, uv[1][1] * atlas];
-  const [U2, V2] = [uv[2][0] * atlas, uv[2][1] * atlas];
-  const [x0, y0] = pts[0];
-  const [x1, y1] = pts[1];
-  const [x2, y2] = pts[2];
+function ensureAtlas(
+  key: string,
+  path: string,
+  primary: string,
+  secondary: string,
+  frame: string
+): Promise<Uint8ClampedArray | null> {
+  const existing = atlasCache.get(key);
+  if (existing) {
+    // Refresh recency, so the LRU evicts the least recently used atlas.
+    atlasCache.delete(key);
+    atlasCache.set(key, existing);
+    return existing.promise;
+  }
+  const entry: AtlasEntry = { value: null, done: false, promise: Promise.resolve(null) };
+  entry.promise = (async () => {
+    const text = await loadAtlasText(path);
+    if (!text) return null;
+    const img = new Image();
+    const loaded = await new Promise<boolean>((resolve) => {
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+      img.src = recolourPattern(text, primary, secondary, frame);
+    });
+    if (!loaded) return null;
+    const off = document.createElement('canvas');
+    off.width = ATLAS_SIZE;
+    off.height = ATLAS_SIZE;
+    const octx = off.getContext('2d');
+    if (!octx) return null;
+    octx.drawImage(img, 0, 0, ATLAS_SIZE, ATLAS_SIZE);
+    return octx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data;
+  })().then((v) => {
+    entry.value = v;
+    entry.done = true;
+    return v;
+  });
+  atlasCache.set(key, entry);
+  while (atlasCache.size > ATLAS_CACHE_LIMIT) {
+    const oldest = atlasCache.keys().next().value;
+    if (oldest === undefined || oldest === key) break;
+    atlasCache.delete(oldest);
+  }
+  return entry.promise;
+}
 
-  const det = (U1 - U0) * (V2 - V0) - (U2 - U0) * (V1 - V0);
-  // Degenerate UV triangle: translate instead, so nothing vanishes.
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return [1, 0, 0, 1, x0 - U0, y0 - V0];
+interface Raster {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+const rasterCache = new Map<string, Raster>();
+/** Byte budget rather than an entry count: a 300px raster is 360 KB, a 28px one 3 KB. */
+const RASTER_CACHE_BYTES = 24 * 1024 * 1024;
+let rasterCacheBytes = 0;
 
-  const a = ((x1 - x0) * (V2 - V0) - (x2 - x0) * (V1 - V0)) / det;
-  const b = ((y1 - y0) * (V2 - V0) - (y2 - y0) * (V1 - V0)) / det;
-  const c = ((x2 - x0) * (U1 - U0) - (x1 - x0) * (U2 - U0)) / det;
-  const d = ((y2 - y0) * (U1 - U0) - (y1 - y0) * (U2 - U0)) / det;
-  return [a, b, c, d, x0 - a * U0 - c * V0, y0 - b * U0 - d * V0];
+/**
+ * Rasterise a car, reusing the result across mounts and re-renders.
+ *
+ * The style determines the colours, the wheel and exhaust variants and the
+ * pattern, so (style, size) plus whether the atlas is ready identifies the image.
+ */
+function rasterFor(
+  carStyle: string | null | undefined,
+  size: number,
+  colours: Record<string, string>,
+  rims: number,
+  exhaust: number,
+  tex: Uint8ClampedArray | null
+): Raster {
+  const key = `${carStyle ?? ''}|${size}|${rims}|${exhaust}|${tex ? 1 : 0}`;
+  const cached = rasterCache.get(key);
+  if (cached) {
+    rasterCache.delete(key);
+    rasterCache.set(key, cached);
+    return cached;
+  }
+  const raster = rasteriseCar({
+    size,
+    rimsVariant: rims,
+    exhaustVariant: exhaust,
+    colours,
+    sample: tex ? makeSampler(tex) : undefined,
+  });
+  rasterCache.set(key, raster);
+  rasterCacheBytes += raster.data.length;
+  while (rasterCacheBytes > RASTER_CACHE_BYTES && rasterCache.size > 1) {
+    const oldest = rasterCache.keys().next().value;
+    if (oldest === undefined) break;
+    const evicted = rasterCache.get(oldest);
+    rasterCache.delete(oldest);
+    rasterCacheBytes -= evicted?.data.length ?? 0;
+  }
+  return raster;
+}
+
+/**
+ * Bilinear sampler over a decoded atlas.
+ *
+ * Nearest-neighbour reads a 1024px atlas at one texel per pixel. Across a single
+ * output pixel the UVs can move several texels, so neighbouring pixels landed on
+ * unrelated texels and the paint came out speckled. The gradient atlas is smooth,
+ * so interpolating between the four surrounding texels is both more accurate and
+ * cheaper than supersampling the lookup.
+ */
+function makeSampler(tex: Uint8ClampedArray): RasterOptions['sample'] {
+  return (material, u, v) => {
+    if (material !== 'Main') return null;
+    // UVs are stored with V measured from the bottom, matching how the atlases
+    // are authored.
+    const fx = Math.min(1, Math.max(0, u)) * (ATLAS_SIZE - 1);
+    const fy = Math.min(1, Math.max(0, 1 - v)) * (ATLAS_SIZE - 1);
+    const x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const x1 = Math.min(ATLAS_SIZE - 1, x0 + 1);
+    const y1 = Math.min(ATLAS_SIZE - 1, y0 + 1);
+    const dx = fx - x0, dy = fy - y0;
+    let r = 0, g = 0, b = 0, a = 0;
+    const corners: [number, number, number][] = [
+      [x0, y0, (1 - dx) * (1 - dy)],
+      [x1, y0, dx * (1 - dy)],
+      [x0, y1, (1 - dx) * dy],
+      [x1, y1, dx * dy],
+    ];
+    for (const [cx, cy, w] of corners) {
+      if (w <= 0) continue;
+      const o = (cy * ATLAS_SIZE + cx) * 4;
+      const ca = tex[o + 3] / 255;
+      r += tex[o] * w * ca;
+      g += tex[o + 1] * w * ca;
+      b += tex[o + 2] * w * ca;
+      a += w * ca;
+    }
+    if (a < 0.05) return null;
+    // Un-premultiply, so transparent texels do not darken the result.
+    return [r / a, g / a, b / a];
+  };
 }
 
 /** Paint colours per material, matching the game's named materials. */
@@ -150,38 +300,13 @@ const MATERIAL_FALLBACK: Record<string, string> = {
  * next. A depth buffer settles all of them from first principles. See
  * `carRaster.ts`.
  */
-function CarSvg({ carStyle, size, className }: { carStyle?: string | null; size: number; className?: string }) {
+function CarCanvas({ carStyle, size, className }: { carStyle?: string | null; size: number; className?: string }) {
   const spec = decodeCarSpec(carStyle ?? '');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const body = spec?.primary ?? MATERIAL_FALLBACK.Main;
   const frame = spec?.frame ?? MATERIAL_FALLBACK.Metal;
   const rimColour = spec?.rimsColor ?? MATERIAL_FALLBACK.Rim;
-
-  // The recoloured atlas is fetched and substituted at runtime, because the
-  // placeholder colours live inside the SVG file and cannot be replaced from
-  // outside when it is referenced by <image href>.
-  const [atlas, setAtlas] = useState<string>('');
-  const atlasPath = spec ? patternPath(spec.pattern) : null;
-  useEffect(() => {
-    if (!atlasPath || !spec) {
-      setAtlas('');
-      return;
-    }
-    let cancelled = false;
-    fetch(atlasPath)
-      .then((r) => (r.ok ? r.text() : ''))
-      .then((text) => {
-        if (cancelled) return;
-        setAtlas(text ? recolourPattern(text, spec.primary, spec.secondary, spec.frame) : '');
-      })
-      .catch(() => {
-        if (!cancelled) setAtlas('');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [atlasPath, spec?.primary, spec?.secondary, spec?.frame]);
 
   const colours = useMemo(
     () => ({
@@ -193,94 +318,54 @@ function CarSvg({ carStyle, size, className }: { carStyle?: string | null; size:
     [body, rimColour, frame]
   );
 
+  // The recoloured atlas is fetched and decoded at runtime, because the
+  // placeholder colours live inside the SVG file and cannot be replaced from
+  // outside when it is referenced by <image href>. Shared across every instance
+  // and every re-mount through the module-level cache.
+  const specPrimary = spec?.primary;
+  const specSecondary = spec?.secondary;
+  const specFrame = spec?.frame;
+  const atlasPath = spec ? patternPath(spec.pattern) : null;
+  const atlasKey = atlasPath && specPrimary && specSecondary && specFrame
+    ? atlasKeyOf(atlasPath, specPrimary, specSecondary, specFrame)
+    : null;
+  // Seed from the cache synchronously so a re-mount paints the patterned car at
+  // once instead of flashing the flat one while the (already-resolved) promise
+  // settles.
+  const [tex, setTex] = useState<Uint8ClampedArray | null>(() => peekAtlas(atlasKey));
+  useEffect(() => {
+    if (!atlasKey || !atlasPath || !specPrimary || !specSecondary || !specFrame) {
+      setTex(null);
+      return;
+    }
+    let cancelled = false;
+    ensureAtlas(atlasKey, atlasPath, specPrimary, specSecondary, specFrame).then((v) => {
+      if (!cancelled) setTex(v);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [atlasKey, atlasPath, specPrimary, specSecondary, specFrame]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
-    let cancelled = false;
-    const paint = (sampler: RasterOptions['sample']) => {
-      if (cancelled) return;
-      const { data, width, height } = rasteriseCar({
-        size,
-        rimsVariant: spec?.rims ?? 0,
-        exhaustVariant: spec?.exhaust ?? 0,
-        colours,
-        sample: sampler,
-      });
-      canvas.width = width;
-      canvas.height = height;
-      ctx.putImageData(new ImageData(data, width, height), 0, 0);
-    };
-
-    // Until the atlas is decoded the car is drawn in flat colour rather than
-    // left blank; the pattern appears as soon as the image loads.
-    if (!atlas) {
-      paint(undefined);
-      return;
-    }
-
-    const img = new Image();
-    img.onload = () => {
-      if (cancelled) return;
-      // The recoloured atlas is read once into a pixel buffer, so sampling per
-      // triangle is an array lookup rather than a canvas draw.
-      const off = document.createElement('canvas');
-      off.width = ATLAS_SIZE;
-      off.height = ATLAS_SIZE;
-      const octx = off.getContext('2d');
-      if (!octx) {
-        paint(undefined);
-        return;
-      }
-      octx.drawImage(img, 0, 0, ATLAS_SIZE, ATLAS_SIZE);
-      const tex = octx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data;
-      // Bilinear sampling.
-      //
-      // Nearest-neighbour reads a 1024px atlas at one texel per pixel. Across a
-      // single output pixel the UVs can move several texels, so neighbouring
-      // pixels landed on unrelated texels and the paint came out speckled. The
-      // gradient atlas is smooth, so interpolating between the four surrounding
-      // texels is both more accurate and cheaper than supersampling the lookup.
-      const sampler: RasterOptions['sample'] = (material, u, v) => {
-        if (material !== 'Main') return null;
-        // UVs are stored with V measured from the bottom, matching how the
-        // atlases are authored.
-        const fx = Math.min(1, Math.max(0, u)) * (ATLAS_SIZE - 1);
-        const fy = Math.min(1, Math.max(0, 1 - v)) * (ATLAS_SIZE - 1);
-        const x0 = Math.floor(fx), y0 = Math.floor(fy);
-        const x1 = Math.min(ATLAS_SIZE - 1, x0 + 1);
-        const y1 = Math.min(ATLAS_SIZE - 1, y0 + 1);
-        const dx = fx - x0, dy = fy - y0;
-        let r = 0, g = 0, b = 0, a = 0;
-        const corners: [number, number, number][] = [
-          [x0, y0, (1 - dx) * (1 - dy)],
-          [x1, y0, dx * (1 - dy)],
-          [x0, y1, (1 - dx) * dy],
-          [x1, y1, dx * dy],
-        ];
-        for (const [cx, cy, w] of corners) {
-          if (w <= 0) continue;
-          const o = (cy * ATLAS_SIZE + cx) * 4;
-          const ca = tex[o + 3] / 255;
-          r += tex[o] * w * ca;
-          g += tex[o + 1] * w * ca;
-          b += tex[o + 2] * w * ca;
-          a += w * ca;
-        }
-        if (a < 0.05) return null;
-        // Un-premultiply, so transparent texels do not darken the result.
-        return [r / a, g / a, b / a];
-      };
-      paint(sampler);
-    };
-    img.onerror = () => paint(undefined);
-    img.src = atlas;
-    return () => {
-      cancelled = true;
-    };
-  }, [size, spec?.rims, spec?.exhaust, colours, atlas]);
+    // Until the atlas is decoded the car is drawn in flat colour rather than left
+    // blank; the pattern appears as soon as it loads.
+    const { data, width, height } = rasterFor(
+      carStyle,
+      size,
+      colours,
+      spec?.rims ?? 0,
+      spec?.exhaust ?? 0,
+      tex
+    );
+    canvas.width = width;
+    canvas.height = height;
+    ctx.putImageData(new ImageData(data, width, height), 0, 0);
+  }, [carStyle, size, colours, spec?.rims, spec?.exhaust, tex]);
 
   return (
     <canvas
@@ -310,7 +395,7 @@ export function CarPic({
   // A style change should retry the native image rather than stay on the fallback.
   useEffect(() => setFailed(false), [url]);
 
-  if (!url || failed) return <CarSvg carStyle={carStyle} size={size} className={className} />;
+  if (!url || failed) return <CarCanvas carStyle={carStyle} size={size} className={className} />;
 
   return (
     <img

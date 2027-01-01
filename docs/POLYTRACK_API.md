@@ -16,7 +16,9 @@ requests. Last updated: 2026-10-12.
 | **Format** | request/response bodies are JSON (GET query params; POST is `application/x-www-form-urlencoded`) |
 
 Consequence for third-party sites: you **must** proxy through a server that sets
-the `Origin` header — see `worker/` in this repo.
+the `Origin` header — PolyStats uses the backend worker in the separate
+[`roowus/polystats-proxy`](https://github.com/roowus/polystats-proxy) repo
+(deployed at `polystats-proxy.roowus.workers.dev`).
 
 ## 2. Endpoints
 
@@ -306,7 +308,8 @@ they're dead; the ids rotated with 0.6.0.
 
 ## 6. gotchas checklist for third-party use
 
-1. Proxy with `Origin: https://app-polytrack.kodub.com` (see `worker/`).
+1. Proxy with `Origin: https://app-polytrack.kodub.com` (see
+   `roowus/polystats-proxy`).
 2. `frames` = milliseconds. `formatTime` = `mm:ss.mmm` (hours spill to minutes).
 3. Rank math is yours: `position = skip + index + 1`; percentile = `position/total`.
 4. `userTokenHash` ≠ `userToken`: hash SHA-256 client-side; never send the raw
