@@ -1,141 +1,51 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@custom-variant dark (&:is(.dark *));
+/* ===========================================================================
+   PolyStats design tokens — the single source of truth.
+   See docs/DESIGN.md. Three PolyTrack shades plus white text, nothing else.
 
-@theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
-}
-
-:root {
-  --radius: 0.625rem;
-  --background: #10102a;
-  --foreground: #f4f4ff;
-  --card: #1a2450;
-  --card-foreground: #f4f4ff;
-  --popover: #1a2450;
-  --popover-foreground: #f4f4ff;
-  --primary: #102052;
-  --primary-foreground: #f4f4ff;
-  --secondary: #212b58;
-  --secondary-foreground: #f4f4ff;
-  --muted: #212b58;
-  --muted-foreground: #9a9ab8;
-  --accent: #212b58;
-  --accent-foreground: #f4f4ff;
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-}
-
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
-}
-
-@layer base {
-  * {
-    @apply border-border outline-ring/50;
-  }
-  body {
-    @apply bg-background text-foreground;
-  }
-}
-
-/* ---------------------------------------------------------------------------
-   PolyTrack-flavoured global theme
-   Palette lifted from the game client: navy chrome rgba(20,20,45,0.8),
-   #112052 accents, white text, ForcedSquare display font.
+   These mirror COLORS in src/components/ui-system.tsx and the Tailwind
+   arbitrary values (`bg-[#212b58]`, …) used across the app. Change a shade
+   here first, then in ui-system.tsx. There is no second palette and no
+   light/dark switch: the site is one flat navy, always.
 --------------------------------------------------------------------------- */
+:root {
+  --pt-base: #212b58;        /* page background, nav bar */
+  --pt-panel: #102052;       /* panels, cards, and input/select fields */
+  --pt-accent: #1a2450;      /* selected chip / nav tab fill */
+  --pt-timestamp: #d9b878;   /* "data as of" lines */
+
+  --pt-border: rgba(255, 255, 255, 0.12);          /* default hairline */
+  --pt-border-selected: rgba(255, 255, 255, 0.25); /* selected state */
+
+  --pt-text: #ffffff;        /* primary */
+  --pt-text-2: #e2e2f0;      /* secondary */
+  --pt-text-3: #cfcfe4;      /* tertiary */
+
+  /* Placeholder text must clear WCAG AA (4.5:1) on the panel shade #102052.
+     #9a9ab8 measures ~5.7:1; the old #6f6f92 was ~3:1 and failed. */
+  --pt-placeholder: #9a9ab8;
+
+  /* Height of the fixed top navigation. Every page top offset derives from it
+     (see .pt-page), so the nav and page content can never drift apart. */
+  --pt-nav-h: 3.5rem;
+}
+
+/* Default border colour matches the DESIGN hairline tier, so a bare `border`
+   utility reads as white/12 instead of Tailwind's currentColor default. */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--pt-border);
+  }
+}
 
 @font-face {
   font-family: 'ForcedSquare';
   src: url('/forced_square.woff2') format('woff2');
   font-display: swap;
-}
-
-:root {
-  --pt-base: #212b58;        /* medium — page background */
-  --pt-deep: #102052;        /* darker — buttons, inputs */
-  --pt-panel: #212b58;       /* panels (same family as base, separated by border) */
-  --pt-border: rgba(255, 255, 255, 0.12);
 }
 
 html {
@@ -146,7 +56,7 @@ html {
 
 body {
   background: var(--pt-base);
-  color: #ffffff;
+  color: var(--pt-text);
   font-family: 'ForcedSquare', 'Trebuchet MS', sans-serif;
   overscroll-behavior-y: none;
   -webkit-font-smoothing: antialiased;
@@ -168,6 +78,9 @@ body {
   animation: pt-fade-up 0.3s ease-out both;
 }
 
+/* Reduced motion, CSS side. framer-motion animates with inline styles, which
+   this media query cannot reach — pages using `motion.*` must gate their
+   animation on usePrefersReducedMotion() from src/components/ui-system.tsx. */
 @media (prefers-reduced-motion: reduce) {
   .pt-enter { animation: none; }
   * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
@@ -177,19 +90,39 @@ body {
    PolyTrack shape language: flat navy panels, parallelogram chrome
 --------------------------------------------------------------------------- */
 
-/* Flat panel — no blur, no shadows, exact game chrome color */
+/* Flat panel — no blur, no shadows, square corners */
 .pt-panel {
-  background: #102052;
+  background: var(--pt-panel);
   border: 2px solid rgba(255, 255, 255, 0.14);
   border-radius: 0;
 }
 
-/* Parallelogram: skew the box, counter-skew the content */
+/* Parallelogram: skew the box, counter-skew the content by the SAME angle so
+   labels and icons stay upright. (Was skewX(8deg) against a -6deg box, which
+   left every nav label tilted 2deg.) */
 .pt-skew {
   transform: skewX(-6deg);
 }
 .pt-skew > * {
-  transform: skewX(8deg);
+  transform: skewX(6deg);
+}
+
+/* Top-bar tabs are parallelograms at desktop width only; the mobile disclosure
+   is a plain stacked list. Same angles as .pt-skew, so it is one shape language. */
+@media (min-width: 1024px) {
+  .pt-nav-item {
+    transform: skewX(-6deg);
+  }
+  .pt-nav-item > * {
+    transform: skewX(6deg);
+  }
+}
+
+/* The single page top offset: clears the fixed nav and adds the standard
+   2.5rem (40px) breathing room. PageShell applies it; pages that don't use
+   PageShell must add `pt-page` themselves so every page agrees. */
+.pt-page {
+  padding-top: calc(var(--pt-nav-h) + 2.5rem);
 }
 
 /* Primary action button, game style */
@@ -198,17 +131,17 @@ body {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  background: #212b58;
+  background: var(--pt-base);
   border: 2px solid rgba(255, 255, 255, 0.35);
-  color: #fff;
+  color: var(--pt-text);
   font-weight: 700;
   padding: 0.6rem 1.4rem;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
 }
 .pt-btn:hover:not(:disabled) {
-  background: #1a2d6e;
-  border-color: #fff;
+  background: var(--pt-accent);
+  border-color: var(--pt-text);
 }
 .pt-btn:disabled {
   opacity: 0.45;
@@ -217,21 +150,23 @@ body {
 
 /* Flat force-square inputs */
 .pt-input {
-  background: #102052;
+  background: var(--pt-panel);
   border: 2px solid rgba(255, 255, 255, 0.18);
-  color: #f4f4ff;
+  color: var(--pt-text);
 }
 .pt-input::placeholder {
-  color: #6f6f92;
+  color: var(--pt-placeholder);
 }
-.pt-input:focus {
-  border-color: #bed8f7;
-  outline: none;
+/* Visible focus indicator (never outline:none without a replacement) */
+.pt-input:focus-visible {
+  border-color: rgba(255, 255, 255, 0.6);
+  outline: 2px solid rgba(255, 255, 255, 0.5);
+  outline-offset: 0;
 }
 
 /* All site text is white; secondary tiers are soft white */
-.text-zinc-600, .text-zinc-500 { color: #cfcfe4; }
-.text-zinc-400 { color: #e2e2f0; }
+.text-zinc-600, .text-zinc-500 { color: var(--pt-text-3); }
+.text-zinc-400 { color: var(--pt-text-2); }
 
 /* user-typed text is blocky as well */
 input, textarea, select {
@@ -240,8 +175,8 @@ input, textarea, select {
 
 /* force native dropdown options dark too */
 select, option {
-  background: #102052;
-  color: #f4f4ff;
+  background: var(--pt-panel);
+  color: var(--pt-text);
 }
 
 /* Times and numbers render in the blocky game font too (overrides mono) */
@@ -253,7 +188,7 @@ select, option {
 
 /* Tan "as of" timestamps shown next to data */
 .text-timestamp {
-  color: #d9b878;
+  color: var(--pt-timestamp);
   font-size: 14px;
   letter-spacing: 0.02em;
 }

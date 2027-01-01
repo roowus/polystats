@@ -1,16 +1,23 @@
+/**
+ * @deprecated shadcn-era primitive.
+ *
+ * Canonical error surface is `ErrorNote` in `@/components/shell`. Kept
+ * DESIGN-compliant (flat, square, panel shade) for the not-yet-migrated pages.
+ * See docs/DESIGN.md §4.
+ */
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
 const alertVariants = cva(
-  "relative w-full  border px-4 py-3 text-sm grid has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] grid-cols-[0_1fr] has-[>svg]:gap-x-3 gap-y-0.5 items-start [&>svg]:size-4 [&>svg]:translate-y-0.5 [&>svg]:text-current",
+  "relative w-full border-2 px-4 py-3 text-[15px] grid has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] grid-cols-[0_1fr] has-[>svg]:gap-x-3 gap-y-0.5 items-start [&>svg]:size-4 [&>svg]:translate-y-0.5 [&>svg]:text-current",
   {
     variants: {
       variant: {
-        default: "bg-card text-card-foreground",
+        default: "border-white/12 bg-[#102052] text-white",
         destructive:
-          "text-destructive bg-card [&>svg]:text-current *:data-[slot=alert-description]:text-destructive/90",
+          "border-red-400/40 bg-[#102052] text-red-200 [&>svg]:text-current *:data-[slot=alert-description]:text-red-200/90",
       },
     },
     defaultVariants: {
@@ -55,7 +62,7 @@ function AlertDescription({
     <div
       data-slot="alert-description"
       className={cn(
-        "text-muted-foreground col-start-2 grid justify-items-start gap-1 text-sm [&_p]:leading-relaxed",
+        "col-start-2 grid justify-items-start gap-1 text-[15px] text-[#cfcfe4] [&_p]:leading-relaxed",
         className
       )}
       {...props}

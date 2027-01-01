@@ -4,9 +4,9 @@
  * The PolyTrack leaderboard API lives at https://vps.kodub.com/v6/ and only
  * accepts requests whose `Origin` header is the game's own origin
  * (https://app-polytrack.kodub.com). Requests from any other origin receive
- * HTTP 403, so PolyStats routes every call through a small CORS proxy that
- * sets the correct Origin header. See `worker/` in the repo root for a
- * ready-to-deploy Cloudflare Worker.
+ * HTTP 403, so PolyStats routes every call through a CORS proxy that sets the
+ * correct Origin header. That proxy is the separate `roowus/polystats-proxy`
+ * repository (a Cloudflare Worker); it is not in this repo.
  *
  * Proxy URL resolution order:
  *   1. localStorage key `polystats_proxy_url`  (runtime override)
@@ -22,7 +22,7 @@ export const API_BASE = `${API_ORIGIN}/v6/`;
 /** The game origin the API requires; the proxy must send this as `Origin`. */
 export const GAME_ORIGIN = 'https://app-polytrack.kodub.com';
 
-export const DEFAULT_PROXY_URL = 'https://polystats-proxy.workers.dev/?url=';
+export const DEFAULT_PROXY_URL = 'https://polystats-proxy.roowus.workers.dev/?url=';
 
 export const PROXY_STORAGE_KEY = 'polystats_proxy_url';
 
@@ -299,9 +299,11 @@ export interface TrackOfTheWeek {
 }
 
 /** Fetch the current Track of the Week; null if unavailable. */
-export async function fetchTrackOfTheWeek(): Promise<TrackOfTheWeek | null> {
+export async function fetchTrackOfTheWeek(
+  options: FetchRetryOptions = {}
+): Promise<TrackOfTheWeek | null> {
   try {
-    const response = await fetch(buildTrackOfTheWeekUrl());
+    const response = await fetchWithRetry(buildTrackOfTheWeekUrl(), {}, options);
     if (!response.ok) return null;
     const raw = (await response.json()) as {
       current?: { trackId?: string; name?: string; author?: string; environment?: number; endTime?: string; thumbnailUrl?: string; coverUrl?: string } | null;
@@ -326,11 +328,118 @@ export async function fetchTrackOfTheWeek(): Promise<TrackOfTheWeek | null> {
 // Fetch helpers
 // ---------------------------------------------------------------------------
 
+/** Options for the retrying fetch wrapper. */
+export interface FetchRetryOptions {
+  /** Abort signal; aborting cancels the request and stops retrying. */
+  signal?: AbortSignal;
+  /** Max attempts including the first (default 3). */
+  attempts?: number;
+  /** Base backoff in ms for exponential retry (default 300). */
+  baseDelayMs?: number;
+  /** Upper bound on any single backoff wait (default 8000 ms). */
+  maxDelayMs?: number;
+  /** Observability hook, called before each retry wait. */
+  onRetry?: (info: { attempt: number; status: number; delayMs: number }) => void;
+}
+
+/** A non-OK HTTP response, carrying the status so callers can react. */
+export class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, label = 'Request') {
+    super(`${label} failed: ${status}`);
+    this.name = 'HttpError';
+    this.status = status;
+  }
+}
+
+/** 429 (rate limited) and 5xx (transient server) are worth retrying. */
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+/** Milliseconds to wait, from a `Retry-After` header (seconds or HTTP date). */
+function retryAfterMs(response: Response): number | null {
+  const header = response.headers.get('Retry-After');
+  if (!header) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(header);
+  if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+  return null;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * `fetch` with bounded retry on 429/5xx, honouring `Retry-After`.
+ *
+ * Returns the final `Response` (which may still be non-OK once attempts are
+ * exhausted); the caller decides what a failure means. Network errors and
+ * retryable statuses are retried with exponential backoff, capped at
+ * `maxDelayMs`. An aborted signal is never retried — it rejects immediately.
+ */
+export async function fetchWithRetry(
+  url: string,
+  init: RequestInit = {},
+  options: FetchRetryOptions = {}
+): Promise<Response> {
+  const attempts = Math.max(1, options.attempts ?? 3);
+  const baseDelayMs = options.baseDelayMs ?? 300;
+  const maxDelayMs = options.maxDelayMs ?? 8000;
+  const { signal } = options;
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    let response: Response | undefined;
+    try {
+      response = await fetch(url, { ...init, signal });
+    } catch (err) {
+      if (signal?.aborted) throw err; // abort is not a retryable failure
+      lastError = err;
+    }
+
+    const retryable = response ? isRetryableStatus(response.status) : true;
+    if (response && !retryable) return response;
+    if (attempt >= attempts) {
+      if (response) return response;
+      throw lastError instanceof Error ? lastError : new Error('Request failed');
+    }
+
+    const delayMs = response
+      ? Math.min(maxDelayMs, retryAfterMs(response) ?? baseDelayMs * 2 ** (attempt - 1))
+      : Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+    options.onRetry?.({ attempt, status: response?.status ?? 0, delayMs });
+    await sleep(delayMs, signal);
+  }
+  // Unreachable: the loop returns or throws on its final iteration.
+  throw lastError instanceof Error ? lastError : new Error('Request failed');
+}
+
 /** Fetch a leaderboard page and normalise its entries. */
-export async function fetchLeaderboard(params: LeaderboardParams): Promise<LeaderboardData> {
-  const response = await fetch(buildLeaderboardUrl(params));
+export async function fetchLeaderboard(
+  params: LeaderboardParams,
+  options: FetchRetryOptions = {}
+): Promise<LeaderboardData> {
+  const response = await fetchWithRetry(buildLeaderboardUrl(params), {}, options);
   if (!response.ok) {
-    throw new Error(`Leaderboard request failed: ${response.status}`);
+    throw new HttpError(response.status, 'Leaderboard request');
   }
   const raw = (await response.json()) as {
     total: number;
@@ -374,12 +483,15 @@ export interface UserEntryLight {
 /** Light-weight "does this user have an entry on this track" check. */
 export async function fetchUserEntryLight(
   trackId: string,
-  userTokenHash: string
+  userTokenHash: string,
+  options: FetchRetryOptions = {}
 ): Promise<UserEntryLight | null> {
-  const response = await fetch(
-    buildLeaderboardUrl({ trackId, skip: 0, amount: 1, onlyVerified: false, userTokenHash })
+  const response = await fetchWithRetry(
+    buildLeaderboardUrl({ trackId, skip: 0, amount: 1, onlyVerified: false, userTokenHash }),
+    {},
+    options
   );
-  if (!response.ok) throw new Error(`User entry request failed: ${response.status}`);
+  if (!response.ok) throw new HttpError(response.status, 'User entry request');
   const raw = (await response.json()) as { userEntry?: { position?: number; frames?: number; id?: number } | null };
   const e = raw.userEntry;
   if (!e || typeof e.position !== 'number' || typeof e.frames !== 'number') return null;
@@ -387,8 +499,11 @@ export async function fetchUserEntryLight(
 }
 
 /** World record (best verified time) for a track; null when none exists. */
-export async function fetchWorldRecord(trackId: string): Promise<LeaderboardEntry | null> {
-  const data = await fetchLeaderboard({ trackId, skip: 0, amount: 1, onlyVerified: true });
+export async function fetchWorldRecord(
+  trackId: string,
+  options: FetchRetryOptions = {}
+): Promise<LeaderboardEntry | null> {
+  const data = await fetchLeaderboard({ trackId, skip: 0, amount: 1, onlyVerified: true }, options);
   return data.entries[0] ?? null;
 }
 

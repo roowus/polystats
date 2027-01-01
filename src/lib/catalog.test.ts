@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { fetchCatalog, shareToCatalog } from '@/lib/catalog';
+import { fetchCatalog, shareToCatalog, upsertUserProfile } from '@/lib/catalog';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -29,5 +29,26 @@ describe('catalog client', () => {
   it('returns null on failure instead of throwing', async () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('down'));
     expect(await fetchCatalog()).toBeNull();
+  });
+
+  it('warns when shareToCatalog gets a non-OK response instead of claiming success', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 403 }));
+    await shareToCatalog('a'.repeat(64), 'Alice');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('403'));
+  });
+
+  it('does not warn when shareToCatalog succeeds', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"ok":true}', { status: 200 }));
+    await shareToCatalog('a'.repeat(64), 'Alice');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('warns when upsertUserProfile gets a non-OK response', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 405 }));
+    await upsertUserProfile('a'.repeat(64));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('405'));
   });
 });

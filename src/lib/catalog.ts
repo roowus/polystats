@@ -19,15 +19,22 @@ export interface CatalogUser {
 }
 
 /** Share a saved player with the community catalog. Fire-and-forget safe. */
-export function shareToCatalog(userId: string, nickname?: string): void {
+export async function shareToCatalog(userId: string, nickname?: string): Promise<void> {
   const body = JSON.stringify({ userId, nickname });
-  fetch(`${workerOrigin()}/catalog`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-  }).catch(() => {
+  try {
+    const response = await fetch(`${workerOrigin()}/catalog`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    // A 403/405/400 still *resolves*; without this check it was reported as
+    // success. Surface the real status instead.
+    if (!response.ok) {
+      console.warn(`polystats: shareToCatalog failed with HTTP ${response.status}`);
+    }
+  } catch {
     // offline / binding missing — local save still stands
-  });
+  }
 }
 
 /**
@@ -37,14 +44,20 @@ export function shareToCatalog(userId: string, nickname?: string): void {
  * player from the public PolyTrack leaderboards and writes what the API returns, so
  * a forged request can name a player but cannot choose what is stored about them.
  */
-export function upsertUserProfile(userId: string): void {
-  fetch(`${workerOrigin()}/users`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId }),
-  }).catch(() => {
+export async function upsertUserProfile(userId: string): Promise<void> {
+  try {
+    const response = await fetch(`${workerOrigin()}/users`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    });
+    // A non-OK response resolves; report it rather than pretending it worked.
+    if (!response.ok) {
+      console.warn(`polystats: upsertUserProfile failed with HTTP ${response.status}`);
+    }
+  } catch {
     // local-only context; ignore
-  });
+  }
 }
 
 /** Most-saved players across the community; null when unavailable. */

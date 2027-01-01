@@ -23,8 +23,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Type check
-        run: npx tsc -b
+      # `tsc -b` builds the project references declared in tsconfig.json, which
+      # are tsconfig.app.json (strict: noUnusedLocals/noUnusedParameters) and
+      # tsconfig.node.json. The explicit --noEmit below asserts the strict app
+      # config is clean on its own, so dropping the reference can't silently
+      # downgrade CI back to a lax type-check.
+      - name: Type check (strict)
+        run: |
+          npx tsc -b
+          npx tsc -p tsconfig.app.json --noEmit
 
       - name: Lint
         run: npm run lint
@@ -34,3 +41,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  # The DOM/style smoke test (`npm run verify:ui`) is deliberately NOT part of
+  # the required "verify" job: it boots `vite preview` + a headless Chromium and
+  # hits the live CORS proxy and PolyTrack API, so it is network-dependent and
+  # not deterministic enough to gate every push. It runs on demand via the
+  # ui-verify.yml workflow (workflow_dispatch) and locally with `npm run verify:ui`.

@@ -1,3 +1,9 @@
+/**
+ * @deprecated shadcn-era primitive.
+ *
+ * Kept DESIGN-compliant (square, white text tiers) for the not-yet-migrated
+ * pages. See docs/DESIGN.md §4.
+ */
 "use client"
 
 import * as React from "react"
@@ -13,7 +19,7 @@ function Label({
     <LabelPrimitive.Root
       data-slot="label"
       className={cn(
-        "flex items-center gap-2 text-sm leading-none font-medium select-none group-data-[disabled=true]:pointer-events-none group-data-[disabled=true]:opacity-50 peer-disabled:cursor-not-allowed peer-disabled:opacity-50",
+        "flex items-center gap-2 text-[13px] font-semibold uppercase tracking-wider leading-none text-[#cfcfe4] select-none group-data-[disabled=true]:pointer-events-none group-data-[disabled=true]:opacity-50 peer-disabled:cursor-not-allowed peer-disabled:opacity-50",
         className
       )}
       {...props}

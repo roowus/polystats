@@ -64,8 +64,6 @@ export interface RasterOptions {
    * through. The model itself has no transparency.
    */
   alpha?: (material: string) => number;
-  /** Drop the tyre's side faces, to check what occludes the rim. */
-  dropTyreCaps?: boolean;
 }
 
 /**
@@ -118,8 +116,19 @@ const LIGHT_DIR: Vec3 = (() => {
   return [v[0] / len, v[1] / len, v[2] / len];
 })();
 
-/** Perspective distance, in model units. The car is about 3.6 long. */
-const CAMERA_DISTANCE = 14;
+/**
+ * Distance from the camera to the car, in model units.
+ *
+ * Taken from the game's own thumbnail camera rather than chosen: it sits at
+ * (1000.1, 1000.3, 1000) looking at (0.1, 0.3, 0), so its offset from the car is
+ * (1000, 1000, 1000), whose length is 1000*sqrt(3) = 1732. At that distance the
+ * perspective divide is very mild — the car is ~4 units deep, so the near-to-far
+ * size ratio is about 1 + 4/1732 = 0.23%, effectively the orthographic render the
+ * game produces. An earlier value of 14 (a ~13% swing, and with the sign
+ * inverted so near geometry shrank) was neither the game's camera nor a plausible
+ * one, and made the fallback diverge from the native render.
+ */
+const CAMERA_DISTANCE = 1000 * Math.sqrt(3);
 
 /**
  * Build the view transform once.
@@ -189,6 +198,55 @@ const BOUNDS = (() => {
   return { minX, maxX, minY, maxY };
 })();
 
+interface Framing {
+  /** View-space units per output pixel. */
+  scale: number;
+  /** View-space centre of the framed region. */
+  cx: number;
+  cy: number;
+}
+
+/** Framing constants per output size; only two divisions, but called per vertex. */
+const framingCache = new Map<number, Framing>();
+function framing(size: number): Framing {
+  let f = framingCache.get(size);
+  if (!f) {
+    const spanX = BOUNDS.maxX - BOUNDS.minX;
+    const spanY = BOUNDS.maxY - BOUNDS.minY;
+    // Small margin so nothing touches the edge of the card.
+    const span = Math.max(spanX, spanY) * 1.08;
+    f = {
+      scale: size / span,
+      cx: (BOUNDS.minX + BOUNDS.maxX) / 2,
+      cy: (BOUNDS.minY + BOUNDS.maxY) / 2,
+    };
+    framingCache.set(size, f);
+  }
+  return f;
+}
+
+/**
+ * Project a point already in view space — `sx` to the right, `sy` up, `sz` along
+ * the eye offset (larger is nearer) — to screen pixels at `size`.
+ *
+ * Exported for tests, which pin the direction and strength of the perspective:
+ * near geometry must project farther from the centre than far geometry, and by a
+ * near-orthographic amount. Returns `[x, y]` with y growing downward.
+ */
+export function projectView(sx: number, sy: number, sz: number, size: number): [number, number] {
+  const { scale, cx, cy } = framing(size);
+  // Perspective: the camera is CAMERA_DISTANCE away, so a point's distance from
+  // it is CAMERA_DISTANCE - sz, and dividing by that makes nearer geometry
+  // (larger sz) scale up. The clamp stops geometry at or behind the camera from
+  // inverting. See CAMERA_DISTANCE for why the effect is so slight.
+  const persp =
+    CAMERA_DISTANCE / Math.max(CAMERA_DISTANCE - sz, CAMERA_DISTANCE * 0.35);
+  return [
+    (sx - cx) * scale * persp + size / 2,
+    size / 2 - (sy - cy) * scale * persp,
+  ];
+}
+
 /**
  * Rasterise the car into an RGBA buffer.
  *
@@ -225,28 +283,14 @@ export function rasteriseCar(options: RasterOptions): {
     return c;
   };
 
-  const spanX = BOUNDS.maxX - BOUNDS.minX;
-  const spanY = BOUNDS.maxY - BOUNDS.minY;
-  const span = Math.max(spanX, spanY) * 1.08; // small margin so nothing touches the edge
-  const cx = (BOUNDS.minX + BOUNDS.maxX) / 2;
-  const cy = (BOUNDS.minY + BOUNDS.maxY) / 2;
-  const scale = size / span;
-
   const project = (x: number, y: number, z: number): [number, number, number] => {
     const sx = x * VIEW.right[0] + y * VIEW.right[1] + z * VIEW.right[2];
     const sy = x * VIEW.up[0] + y * VIEW.up[1] + z * VIEW.up[2];
-    // Depth along the eye offset: larger means farther from the camera.
+    // Depth along the eye offset. The camera sits on the +EYE side, so a LARGER
+    // `sz` is NEARER the camera; the depth buffer below keeps the largest.
     const sz = x * VIEW.eye[0] + y * VIEW.eye[1] + z * VIEW.eye[2];
-    // Perspective, so the near wheels draw larger than the far ones. Dividing by
-    // a distance that grows with `sz` is what makes that happen; the clamp stops
-    // geometry behind the camera inverting.
-    const persp =
-      CAMERA_DISTANCE / Math.max(CAMERA_DISTANCE + sz, CAMERA_DISTANCE * 0.35);
-    return [
-      (sx - cx) * scale * persp + size / 2,
-      size / 2 - (sy - cy) * scale * persp,
-      sz,
-    ];
+    const [px, py] = projectView(sx, sy, sz, size);
+    return [px, py, sz];
   };
 
   const apply = (m: number[], x: number, y: number, z: number): Vec3 => [
@@ -255,16 +299,16 @@ export function rasteriseCar(options: RasterOptions): {
     m[2] * x + m[6] * y + m[10] * z + m[14],
   ];
 
-  // The depth buffer. Larger means farther, so a pixel is written when the
-  // incoming depth is smaller than what is already there. `Infinity` means empty.
-  const depth = new Float32Array(width * height).fill(Infinity);
+  // The depth buffer. Larger `sz` means nearer, so a pixel is written when the
+  // incoming depth is LARGER than what is already there. `-Infinity` means empty.
+  const depth = new Float32Array(width * height).fill(-Infinity);
 
   /**
    * Rasterise a set of parts, optionally mirrored across X.
    *
    * The wheel mesh is authored for one side of the car only: its rim reaches the
    * outboard face at local x = +0.172 while its hub cap sits inboard at
-   * x = -0.133. Placing that same mesh at a hub on the other side puts the cap
+   * x = -0.143. Placing that same mesh at a hub on the other side puts the cap
    * outboard and buries the rim, so the two sides of the car show the wrong face.
    * Mirroring X for the opposite side is what the game does.
    */
@@ -365,11 +409,11 @@ export function rasteriseCar(options: RasterOptions): {
   for (const p of PARTS) emit([p]);
   emit(exhaustParts(exhaustVariant));
   for (const hub of HUB_POSITIONS) {
-    // The mesh is authored so its rim faces +X and its hub cap faces -X. Which
-    // side needs mirroring is therefore determined by which face the camera can
-    // see at that hub, not by the sign of X alone; `WHEEL_MESH_FLIP` records the
-    // side the source mesh already suits.
-    emit(wheelParts(rimsVariant), [hub[0], hub[1], hub[2]], hub[0] > 0);
+    // The mesh is authored so its rim faces +X (the outboard face at local
+    // x = +0.172) and its hub cap faces -X. That is already correct for the
+    // hubs on the +X side, so only the -X side is mirrored to swing its rim
+    // back outboard.
+    emit(wheelParts(rimsVariant), [hub[0], hub[1], hub[2]], hub[0] < 0);
   }
 
   return { data, width, height };
@@ -441,7 +485,8 @@ function rasterTriangle(
 
       const centreDepth = depthSum / covered;
       const o = py * width + px;
-      if (centreDepth >= depth[o]) continue;
+      // Keep the NEAREST surface: larger depth wins.
+      if (centreDepth <= depth[o]) continue;
 
       const cov = (covered / (SUB * SUB)) * alpha;
       if (cov <= 0) continue;
@@ -465,9 +510,13 @@ function rasterTriangle(
       cg *= shade;
       cb *= shade;
 
-      // A nearer surface takes the depth slot; a partially covered one keeps the
-      // nearer of the two so a later far triangle cannot win.
-      depth[o] = cov >= 0.999 ? centreDepth : Math.min(depth[o], centreDepth);
+      // The guard above already proved this is the nearest sample, so the store is
+      // unconditional. Partial-coverage edge samples store their depth too, which
+      // is what produces the faint halo where a silhouette pixel is later
+      // rejected by a surface a hair behind it; the alternative, depth-testing
+      // only fully covered samples, leaves a hole the next triangle bleeds
+      // through. The halo is the smaller artefact.
+      depth[o] = centreDepth;
       blend(data, o * 4, cr, cg, cb, cov);
     }
   }

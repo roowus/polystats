@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { recolourPattern, patternPath, uvTransform, patternDataUri } from './CarPic';
+import { recolourPattern, patternPath } from './CarPic';
 
 describe('recolourPattern', () => {
   it('substitutes the atlas placeholder colours', () => {
@@ -45,45 +45,7 @@ describe('patternPath', () => {
   });
 });
 
-describe('uvTransform', () => {
-  const apply = (m: number[], u: number, v: number) => [
-    m[0] * u + m[2] * v + m[4],
-    m[1] * u + m[3] * v + m[5],
-  ];
-
-  it('maps UV corners onto their screen points', () => {
-    const m = uvTransform([[0, 0], [1, 0], [0, 1]], [[10, 20], [110, 20], [10, 120]], 1024);
-    expect(apply(m, 0, 0).map(Math.round)).toEqual([10, 20]);
-    expect(apply(m, 1024, 0).map(Math.round)).toEqual([110, 20]);
-    expect(apply(m, 0, 1024).map(Math.round)).toEqual([10, 120]);
-  });
-
-  it('handles a degenerate UV triangle without NaN', () => {
-    const m = uvTransform([[0.5, 0.5], [0.5, 0.5], [0.5, 0.5]], [[1, 2], [3, 4], [5, 6]], 1024);
-    expect(m.every(Number.isFinite)).toBe(true);
-  });
-
-  it('keeps a rotated UV triangle consistent', () => {
-    // Same triangle, UVs cycled: the map must still send each corner home.
-    const uv: [number, number][] = [[0.25, 0.5], [0.75, 0.5], [0.5, 0.9]];
-    const pts: [number, number][] = [[30, 40], [130, 60], [80, 140]];
-    const m = uvTransform(uv, pts, 1024);
-    for (let i = 0; i < 3; i++) {
-      const [x, y] = apply(m, uv[i][0] * 1024, uv[i][1] * 1024);
-      expect(Math.abs(x - pts[i][0])).toBeLessThan(0.01);
-      expect(Math.abs(y - pts[i][1])).toBeLessThan(0.01);
-    }
-  });
-});
-
-describe('patternDataUri', () => {
-  it('produces a gradient fallback in the player colours', () => {
-    const uri = patternDataUri(0, '#ff0000', '#00ff00');
-    expect(uri).toMatch(/^data:image\/svg\+xml/);
-    expect(decodeURIComponent(uri)).toContain('#ff0000');
-  });
-
-  it('returns empty for an unknown pattern', () => {
-    expect(patternDataUri(42, '#fff', '#000')).toBe('');
-  });
-});
+// `uvTransform` and `patternDataUri` lived here: the first mapped an atlas onto
+// projected SVG triangles, the second built a gradient stand-in before the atlas
+// loaded. Both belonged to the painter's-algorithm renderer that `carRaster.ts`
+// replaced, and neither has a caller any more, so they and their tests are gone.

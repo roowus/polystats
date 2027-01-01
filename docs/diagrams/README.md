@@ -18,10 +18,12 @@ Reading it top to bottom:
 
 ## Keeping it accurate
 
-The schema is the source of truth in `worker/index.ts` (`ensureSchema`). If you
-add a table, column or route, update this diagram in the same change. The
-`meta` table drives cursor and migration flags, so changes there are worth
-checking against the diagram too.
+The schema source of truth is the backend worker in the **separate**
+[`roowus/polystats-proxy`](https://github.com/roowus/polystats-proxy) repo, not
+this frontend repo (there is no worker source here). If a table, column or
+route changes in that repo, update this diagram in the same change. The `meta`
+table drives cursor and migration flags, so changes there are worth checking
+against the diagram too.
 
 ## Regenerating the PNG
 

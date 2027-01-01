@@ -50,20 +50,29 @@ The pattern SVGs paint in placeholder colours the game substitutes:
 
 ## How rendering works
 
+`CarPic` tries the game's own render first, and only falls back to drawing the
+car itself when there is none:
+
+```
+native path
+  https://<worker>/car/<carStyle>.png      (produced offline by render-cars.mjs)
+      on load error  ->  fallback
+
+fallback path  (CarPic.tsx -> CarCanvas)
+  src/lib/carRaster.ts    rasteriseCar({ size, colours, rims, exhaust, sample })
+      transform -> depth-test -> shade -> ImageData -> <canvas>
+```
+
+The fallback geometry is decoded once, offline:
+
 ```
 scripts/extract-car-mesh.mjs      (offline, once)
-  car.glb --[Draco decode]--> src/lib/carGeometry.json   (~30 KB)
-
-src/lib/carProject.ts             (runtime, per car)
-  carGeometry.json --[project + sort]--> FlatPolygon[]
-
-src/components/CarPic.tsx
-  FlatPolygon[] --[paint per material]--> SVG
+  car.glb --[Draco decode]--> src/lib/carGeometry.json   (193 KB)
 ```
 
 The decode runs offline because it needs three.js and the Draco WASM runtime,
 about 600 KB, which would otherwise load in every visitor's browser to draw a
-28px icon. Only the small JSON ships, so drawing is pure arithmetic.
+28px icon. Only the JSON ships, so drawing is pure arithmetic.
 
 ### Orientation
 
@@ -88,54 +97,95 @@ Tests pin the end that faces the viewer by measuring the mesh's cross-section at
 each end rather than asserting the sign of a component, which is what let two
 wrong values through.
 
-### Camera
+### Camera and perspective
 
 The game's thumbnail camera uses a frustum so wide (`-1,1,1,-1` at `near .1`) that
-it is effectively **orthographic**. `carProject.ts` adds a mild perspective divide
-on top, because a flat projection draws the near and far wheels the same size and
-the car reads as deformed without it. `CAMERA_DISTANCE` sets how strong that is.
+it is effectively **orthographic**, and it sits about `1000*sqrt(3)` model units
+from the car. `rasteriseCar` reproduces that: `CAMERA_DISTANCE` is
+`1000 * sqrt(3) ~= 1732`, and the divide is `CAMERA_DISTANCE / (CAMERA_DISTANCE -
+sz)` where `sz` is the point's depth along the eye offset. Because the car is only
+~4 units deep, the near-to-far size ratio is about `1 + 4/1732 = 0.23%`, so the
+render is very nearly orthographic — the same as the game's.
 
-### Ordering and shading
+An earlier version used a `CAMERA_DISTANCE` of 14 (a ~13% swing) **and** the sign
+inverted, so near geometry was drawn smaller than far geometry. Both were wrong;
+`projectView` is exported so tests can pin the direction and the small magnitude.
 
-Polygons are sorted far-to-near and painted in that order (painter's algorithm),
-which is correct here because no parts interleave. Brightness comes from screen
-orientation and depth, standing in for the lighting the game gets from its scene.
+### Depth buffer, not painter's algorithm
 
-### Wheel placement
+An earlier version projected every triangle to a polygon, sorted them back-to-front
+and painted them in that order. That is painter's algorithm, and it cannot render
+this model correctly, because the parts interpenetrate rather than sitting one
+behind another:
 
-The wheel nodes in the GLB carry their own translations (`[0,1,-N]`), which are
-**storage slots for the 12 variants**, not car positions: the whole wheel library
-is parked one unit apart along `-Z`, with `Wheel0` a full unit *above* the body.
-Using those transforms directly makes the wheels float away from the car, so the
-extraction step ignores them, re-centres each variant on the origin, and records
-hub positions measured from the model:
+- `AirIntake` is a closed box inside the body shell, so its outer triangles are the
+  nearest geometry where they cross the bodywork.
+- Each wheel's rim is nested inside the tyre, whose side faces are rings with a hole
+  exactly the rim's radius, so the two sets of triangles interleave.
+- The four wheels overlap each other and the body on screen.
 
-- **Axle stations** come from the `Suspension` mesh, which is modelled as four
-  axle ends at `z = +/-1.5`. Deriving them from a body-width heuristic put the
-  wheels at the wrong stations.
-- **Track width** comes from the same mesh's X extent, `+/-0.584`, tucked just
-  inside the widest bodywork. A car has one track; deriving it per axle made the
-  front wheels wider than the rear and read as a car facing backwards.
-- **Hub height** is the body's floor line, `y = -0.3444`, which puts the contact
-  patch one radius below it and rests the car on its tyres. Putting the hub at
-  `bodyMin.y + radius` sank the wheels into the shell; reading the suspension
-  box's own minimum pushed them clear of the car, because its arms hang below the
-  contact patch.
+Each case was patched by special-casing a material's draw order, and each patch
+fixed one case and left the next. A depth buffer settles all of them from first
+principles: every pixel keeps the depth of the **nearest** surface drawn so far, and
+a later triangle only wins where it is genuinely nearer.
+
+The buffer stores `sz` (depth along the eye offset), where **larger is nearer** —
+the camera is on the `+EYE` side. A pixel is written when the incoming depth is
+larger than what is already there, and the buffer starts at `-Infinity`. (Getting
+this backwards — keeping the farthest surface — renders the car inside-out, with
+the shell see-through and each wheel showing its far face; the tests pin a rim
+pixel and the frame-visibility share so that regression cannot return.)
+
+Partial-coverage edge samples store their depth too, which leaves a faint halo
+where a silhouette pixel is later rejected by a surface a hair behind it. The
+alternative — depth-testing only fully covered samples — leaves a hole the next
+triangle bleeds through, so the halo is the smaller artefact.
+
+### Wheel mirroring
+
+The wheel mesh is authored for one side of the car only: its rim reaches the
+outboard face at local `x = +0.172`, and its hub cap sits inboard at `x = -0.143`.
+Placing that same mesh at a hub on the other side puts the cap outboard and buries
+the rim. The `+X` side is therefore used as authored and the `-X` side is mirrored
+across X, which is what the game does. (Mirroring the wrong side — the `+X` one —
+shows each near wheel's blank hub cap instead of its rim; a test pins the rim.)
+
+### Pattern sampling
+
+The pattern atlas is recoloured to the player's palette, decoded to pixels, and
+sampled per pixel with bilinear interpolation as each body triangle is filled.
+Nearest-neighbour sampling read unrelated texels across a pixel and came out
+speckled; a single centroid sample per triangle read the wrong part of a pattern
+that spans up to 18% by 31% of the atlas. See `makeSampler` in `CarPic.tsx`.
+
+### Caches
+
+The search dropdown mounts a `CarPic` per result and re-mounts them on every
+keystroke, so the fallback's work is shared at module level rather than repeated:
+
+- the raw pattern SVG text, by path (16 files, a few KB each);
+- the decoded, recoloured atlas pixels, by path and palette (4 MB each, bounded
+  to a handful resident);
+- the rasterised image, by car style and size (bounded by a 24 MB byte budget).
+
+All three survive an unmount, which is the point: the remount is what was
+expensive. There is no offscreen canvas or worker — the raster is a few
+milliseconds and the caches remove the repetition that made it matter.
 
 ### Wheel and exhaust variants
 
 The style's `rims` byte selects one of twelve wheel designs and `exhaust` one of
-eight tail pipes. `projectCar(size, rims, exhaust)` takes both. The tyre is
-byte-identical across all twelve wheel variants, so it is stored once in
-`sharedTyre` and the variants carry only rim and hub art, which keeps the
-geometry file at 193 KB instead of 263 KB.
+eight tail pipes; `rasteriseCar(size, rimsVariant, exhaustVariant)` takes both. The
+tyre is byte-identical across all twelve wheel variants, so it is stored once in
+`sharedTyre` and the variants carry only rim and hub art, which keeps the geometry
+file at 193 KB instead of 263 KB.
 
 ### Undrawn geometry
 
 The model ships a zero-thickness plane (`Body_3`) lying exactly on the body's
 floor and spanning the whole car. The game composites it as a shadow catcher;
-projected flat it becomes a slab covering the entire car, so it is excluded. It
-has to be measured by hand: Draco decodes to an interleaved attribute, for which
+projected it becomes a slab covering the entire car, so it is excluded. It has to
+be measured by hand: Draco decodes to an interleaved attribute, for which
 `Box3.setFromBufferAttribute` returns an empty box.
 
 `Collision` is likewise never drawn.
@@ -146,31 +196,34 @@ has to be measured by hand: Draco decodes to an interleaved attribute, for which
 | --- | --- | --- |
 | Draco decode | ~80 ms | once, offline |
 | Mesh extraction | seconds | once, after a game update |
-| Project + sort one car | **~0.14 ms** | per car drawn |
+| Rasterise one car, 28px | **~2.4 ms** | once per (style, size), then cached |
+| Rasterise one car, 300px | **~8.6 ms** | once per (style, size), then cached |
 
 For comparison, driving the real game headlessly to screenshot a car takes about
-**8.6 seconds** per car. Local projection is roughly 60,000x faster and needs no
-browser, no network and no GPU.
+**8.6 seconds** per car. Local rasterisation is roughly 1000x faster and needs no
+browser, no network and no GPU. `scripts/compare-car-render.mjs` measures how
+close the result is to the game's own render.
 
 ## Accuracy, and its limits
 
 Correct:
-- the real body, wheel and wing geometry
+- the real body, wheel and wing geometry, with a depth buffer that shows the
+  nearest surface
 - per-player colours applied to the right materials
+- the selected wheel and exhaust variants
 
 Approximate:
 - **pattern placement.** The atlas artwork is known and used, but the panel
   coordinates inside those files are degenerate placeholders the game fills in
   from the mesh's UV attribute at runtime. Stripes therefore appear on the car,
   not necessarily in the game's exact positions.
-- **wheel and exhaust variants.** The style selects one, and the mesh ships 12
-  wheel and 8 exhaust variants. Variant 0 is currently drawn for all styles, so
-  two players with different rims look the same.
-- **lighting.** Face shading approximates the game's scene lighting.
+- **lighting.** Face shading approximates the game's scene lighting with a single
+  key light and an ambient floor.
 
 Because of the first point, a native PNG render remains the exact answer. The
-projected render is the fallback for styles that have no PNG, which is currently
-almost all of them.
+rasterised render is the fallback for styles that have no PNG. Against the native
+render at 300px the fallback differs on roughly 7,500 of 90,000 pixels, almost all
+of it pattern and lighting; the shape and the visible surfaces match.
 
 ## Regenerating after a game update
 
@@ -183,7 +236,10 @@ curl -o public/models/car.glb https://app-polytrack.kodub.com/<ver>/models/car.g
 node scripts/extract-car-mesh.mjs
 
 # 3. verify
-npx vitest run src/lib/carProject.test.ts
+npx vitest run src/lib/carRaster.test.ts
+
+# 4. (optional) compare against the game's own render for a known style
+node scripts/compare-car-render.mjs
 ```
 
 The extraction script refuses to write output if fewer than 100 triangles decode,
@@ -212,4 +268,4 @@ the real page and reading the rendered `<img>` elements out of the DOM is the
 approach that works, and it is what `scripts/render-cars.mjs` does.
 
 **Porting three.js was estimated at ~320 KB** (car model 34 KB, camera 27 KB,
-engine 255 KB). Projecting the extracted mesh avoids that entirely.
+engine 255 KB). Rasterising the extracted mesh avoids that entirely.

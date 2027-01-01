@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rasteriseCar, EYE } from './carRaster';
+import { rasteriseCar, projectView, EYE } from './carRaster';
 import geometry from './carGeometry.json';
 
 const COLOURS = {
@@ -9,6 +9,20 @@ const COLOURS = {
   Tire: '#16161c',
   AirIntake: '#26262e',
   BrakeLight: '#590000',
+};
+
+/**
+ * Every material in an unmistakable, mutually distinct colour, so a test can
+ * name the surface it expects to find at a pixel. The default fixture paints
+ * Metal, Rim and Tire all near-black, which cannot tell them apart.
+ */
+const DISTINCT = {
+  Main: '#ff0000',   // body      — red
+  Metal: '#0000ff',  // frame     — blue
+  Rim: '#00ff00',    // wheel rim — green
+  Tire: '#101010',   // tyre      — near-black
+  AirIntake: '#404040',
+  BrakeLight: '#800000',
 };
 
 /** Fraction of drawn pixels in each rough colour bucket. */
@@ -128,6 +142,76 @@ describe('rasteriseCar', () => {
     rasteriseCar({ size: 56, colours: COLOURS });
     // 56px is the card size used in lists, where many cars render at once.
     expect(performance.now() - t0).toBeLessThan(200);
+  });
+});
+
+describe('depth buffer', () => {
+  // The camera looks at the car's +X side, so each wheel's outboard rim faces the
+  // viewer and lies IN FRONT of the tyre's far (tread) side. Keeping the nearest
+  // surface shows that rim; keeping the farthest — the inverted buffer these
+  // guard against — shows the dark tread behind it instead. Only the rim is
+  // green here, so a green pixel proves the near surface won. Coordinates are
+  // for a 300px render of the default framing, at the centre of the near rims.
+  const RIM_PIXELS: [number, number][] = [[270, 127], [46, 194], [111, 207], [113, 227]];
+
+  it('shows the near wheel rim where the far tyre would otherwise win', () => {
+    const { data, width } = rasteriseCar({
+      size: 300,
+      colours: DISTINCT,
+      rimsVariant: 6,
+      exhaustVariant: 5,
+    });
+    for (const [x, y] of RIM_PIXELS) {
+      const o = (y * width + x) * 4;
+      expect(data[o + 3]).toBeGreaterThan(240); // opaque: car, not background
+      expect(data[o + 1]).toBeGreaterThan(150); // green: the rim
+      expect(data[o]).toBeLessThan(80);         // not the red body
+      expect(data[o + 2]).toBeLessThan(80);     // not the blue frame
+    }
+  });
+
+  it('keeps the frame behind the bodywork instead of showing it through', () => {
+    // With the buffer keeping the farthest surface the body shell becomes
+    // see-through: the blue frame and interior flood the render (~10% of the car
+    // pixels, measured). Keeping the nearest surface confines the frame to the
+    // parts genuinely exposed at this angle (~3%).
+    const { data } = rasteriseCar({ size: 300, colours: DISTINCT });
+    let blue = 0, car = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 200) continue;
+      car++;
+      if (data[i + 2] > 150 && data[i] < 100 && data[i + 1] < 100) blue++;
+    }
+    expect(car).toBeGreaterThan(0);
+    expect(blue / car).toBeLessThan(0.05);
+  });
+});
+
+describe('perspective', () => {
+  // A point on the eye axis: larger `sz` is nearer the camera.
+  const size = 300;
+
+  it('draws nearer geometry larger than farther geometry', () => {
+    // The camera sits on the +EYE side, so the nearer point must project FARTHER
+    // from the image centre than the farther one. The inverted divide this guards
+    // projected the near point smaller — an inside-out car.
+    const centre = projectView(0, 0, 0, size);
+    const near = projectView(1, 0, 2, size);
+    const far = projectView(1, 0, -2, size);
+    expect(Math.abs(near[0] - centre[0])).toBeGreaterThan(Math.abs(far[0] - centre[0]));
+  });
+
+  it('is near-orthographic, matching the game camera', () => {
+    // The game's thumbnail camera is ~1000 units from a ~4-unit car, so the
+    // perspective divide is a fraction of a percent across the whole car. A
+    // strong divide (~13%, the previous constant) made the fallback diverge from
+    // the native render. Four units of depth must stay within 1%.
+    const centre = projectView(0, 0, 0, size);
+    const near = projectView(1, 0, 2, size);
+    const far = projectView(1, 0, -2, size);
+    const ratio = Math.abs(near[0] - centre[0]) / Math.abs(far[0] - centre[0]);
+    expect(ratio).toBeGreaterThan(1);
+    expect(ratio).toBeLessThan(1.01);
   });
 });
 

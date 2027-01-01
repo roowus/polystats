@@ -1,9 +1,16 @@
-import { describe, it, expect } from 'vitest';
-import { render, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { render, fireEvent, waitFor } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { CarPic, carImageUrl, recolourPattern } from './CarPic';
 
 const STYLE = 'AAQAAAAAAI4AU44AUwAAAA';
+
+// Pattern indices no other test uses, so the module-level atlas cache is cold for
+// their paths when these tests run. OUTLINE_ALT is the same pattern (and so the
+// same atlas file) in a different palette.
+const OUTLINE_STYLE = 'AA8AADMiEWZVRJmId8y7qg'; // pattern 15
+const OUTLINE_ALT = 'AA8AAAAA_wD_AP8AAP___w';   // pattern 15, different colours
+const CIRCLES_STYLE = 'AA0AAEQzIndmVQCZiN3Muw'; // pattern 13
 
 describe('carImageUrl', () => {
   it('points at the worker render route for any style', () => {
@@ -61,6 +68,66 @@ describe('CarPic', () => {
     // again rather than staying on the previous fallback.
     rerender(<CarPic carStyle="AAAAAP___wAAAAAAAP___w" />);
     expect(container.querySelector('img')).toBeTruthy();
+  });
+});
+
+describe('CarCanvas atlas cache', () => {
+  // CarPic shows the native <img> first and only falls back to the canvas once it
+  // errors, which is where the atlas is fetched.
+  const renderFallback = (style: string) => {
+    const utils = render(<CarPic carStyle={style} size={40} />);
+    fireEvent.error(utils.container.querySelector('img')!);
+    return utils;
+  };
+
+  it('fetches a pattern atlas once, however many cars mount', async () => {
+    // The search dropdown mounts a CarPic per result and re-mounts them on every
+    // keystroke. Without a module-level cache each mount re-fetched the atlas;
+    // this pins that a second mount of the same car fetches nothing.
+    const fetchSpy = vi.fn(async (url: string) => ({
+      ok: true,
+      text: async () => `<!-- ${url} --><svg><rect fill="#f00"/></svg>`,
+    }));
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const first = renderFallback(OUTLINE_STYLE);
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+      expect(String(fetchSpy.mock.calls[0][0])).toContain('pattern_outline.svg');
+      expect(first.container.querySelector('canvas')).toBeTruthy();
+
+      // Same car again: the decoded atlas is cached, so no new request.
+      first.unmount();
+      const second = renderFallback(OUTLINE_STYLE);
+      await Promise.resolve();
+      expect(second.container.querySelector('canvas')).toBeTruthy();
+
+      // Same pattern file in a different palette: the recoloured pixels differ,
+      // but the SVG text is cached, so the network is still untouched.
+      second.unmount();
+      const third = renderFallback(OUTLINE_ALT);
+      await Promise.resolve();
+      expect(third.container.querySelector('canvas')).toBeTruthy();
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('still draws a flat car when the atlas cannot be fetched', async () => {
+    // A missing pattern file must leave a coloured car, not a blank card or a
+    // crash: the fetch failure resolves to "no atlas" and the flat render stands.
+    const fetchSpy = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const { container } = renderFallback(CIRCLES_STYLE);
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+      expect(container.querySelector('canvas')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -293,14 +293,13 @@ const result = await page.evaluate(
     // of twelve times. Only the rim and hub art actually varies; storing all
     // three per variant tripled the file for no gain.
     //
-    // The tyre's two side faces are dropped. See `dropTyreCaps` below.
+    // The tyre's two side faces are dropped, leaving only the tread.
     //
     // The tyre is an annulus: its side faces are rings between an inner radius of
     // 0.258 and an outer radius of 0.331, and the rim's radius is exactly 0.258,
-    // so the rim fills the hole. Drawn flat, those ring triangles still cover the
-    // hole on screen and, being at the same depth as the rim, won the painter's
-    // sort and hid it. Only the tread carries the silhouette, so only the tread is
-    // kept.
+    // so the rim fills the hole. Those rings sit at the same depth as the rim they
+    // surround, so at this camera angle they add nothing but depth-fighting, and
+    // the tread alone carries the tyre's silhouette.
     let sharedTyre = null;
     const wheelVariants = [];
     for (let i = 0; i < 14; i++) {

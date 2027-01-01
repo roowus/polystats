@@ -88,15 +88,18 @@ export function computeAverages(entries: UserTrackEntry[]): Averages | null {
     (acc, e) => ({
       time: acc.time + e.frames,
       rank: acc.rank + (e.position ?? 0),
+      rankN: acc.rankN + (e.position !== undefined ? 1 : 0),
       gap: acc.gap + (e.wrPercentGap ?? 0),
       gapN: acc.gapN + (e.wrPercentGap !== undefined ? 1 : 0),
     }),
-    { time: 0, rank: 0, gap: 0, gapN: 0 }
+    { time: 0, rank: 0, rankN: 0, gap: 0, gapN: 0 }
   );
   return {
     tracks: entries.length,
     avgTimeMs: sum.time / entries.length,
-    avgRank: sum.rank / entries.length,
+    // Average only over entries that actually carry a position; a missing
+    // position is not rank 0 and must not drag the average down.
+    avgRank: sum.rankN > 0 ? sum.rank / sum.rankN : 0,
     avgWrGapPercent: sum.gapN > 0 ? sum.gap / sum.gapN : 0,
   };
 }
